@@ -1,6 +1,7 @@
 package terraform
 
 import (
+	"debug/macho"
 	"fmt"
 	"io/fs"
 	"os"
@@ -39,6 +40,16 @@ func (p *ProviderInstaller) Install() (string, error) {
 
 	info, err := os.Stat(providerPath)
 
+	if err == nil && !info.IsDir() && isForeignDarwinBinary(providerPath) {
+		logrus.WithFields(logrus.Fields{
+			"path": providerPath,
+		}).Debug("cached provider is not a native arm64 binary, downloading again ...")
+		if err := os.Remove(providerPath); err != nil {
+			return "", err
+		}
+		info, err = nil, os.ErrNotExist
+	}
+
 	if err != nil && os.IsNotExist(err) {
 		logrus.WithFields(logrus.Fields{
 			"path": providerPath,
@@ -47,6 +58,12 @@ func (p *ProviderInstaller) Install() (string, error) {
 			p.config.GetDownloadUrl(),
 			providerDir,
 		)
+		if _, notFound := err.(error2.ProviderNotFoundError); notFound {
+			if url, ok := p.config.GetFallbackDownloadUrl(); ok {
+				logrus.Debug("no native build for this provider version, falling back to amd64")
+				err = p.downloader.Download(url, providerDir)
+			}
+		}
 		if err != nil {
 			if notFoundErr, ok := err.(error2.ProviderNotFoundError); ok {
 				notFoundErr.Version = p.config.Version
@@ -71,6 +88,21 @@ func (p *ProviderInstaller) Install() (string, error) {
 	}
 
 	return p.getBinaryPath(), nil
+}
+
+// isForeignDarwinBinary reports whether, on Apple Silicon, the file is a Mach-O
+// binary for another CPU. Older driftctl versions always cached the amd64 build,
+// which runs under Rosetta and is too slow to start.
+func isForeignDarwinBinary(path string) bool {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return false
+	}
+	f, err := macho.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return f.Cpu != macho.CpuArm64
 }
 
 func (p ProviderInstaller) getProviderDirectory() string {

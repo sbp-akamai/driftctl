@@ -204,3 +204,77 @@ func TestProviderInstallerWithConfigDirectory(t *testing.T) {
 	assert.Equal(path.Join(fakeTmpHome, expectedSubFolder, config.GetBinaryName()), providerPath)
 
 }
+
+func TestProviderInstallerReplacesForeignBinaryOnAppleSilicon(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("only relevant on darwin/arm64")
+	}
+
+	assert := assert.New(t)
+	fakeTmpHome := t.TempDir()
+	expectedSubFolder := fmt.Sprintf("/.driftctl/plugins/%s_%s", runtime.GOOS, runtime.GOARCH)
+	assert.Nil(os.MkdirAll(path.Join(fakeTmpHome, expectedSubFolder), 0755))
+
+	config := ProviderConfig{
+		Key:     "aws",
+		Version: "3.19.0",
+	}
+
+	// Minimal 64-bit Mach-O header for x86_64, as cached by older driftctl versions.
+	header := []byte{
+		0xcf, 0xfa, 0xed, 0xfe, // magic
+		0x07, 0x00, 0x00, 0x01, // cputype x86_64
+		0x03, 0x00, 0x00, 0x00, // cpusubtype
+		0x02, 0x00, 0x00, 0x00, // filetype executable
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // ncmds, sizeofcmds, flags, reserved
+	}
+	binaryPath := path.Join(fakeTmpHome, expectedSubFolder, config.GetBinaryName())
+	assert.Nil(os.WriteFile(binaryPath, header, 0755))
+
+	mockDownloader := mocks.ProviderDownloaderInterface{}
+	mockDownloader.On("Download", config.GetDownloadUrl(), path.Join(fakeTmpHome, expectedSubFolder)).Return(nil)
+
+	installer := ProviderInstaller{
+		downloader: &mockDownloader,
+		config:     config,
+		homeDir:    fakeTmpHome,
+	}
+
+	providerPath, err := installer.Install()
+	mockDownloader.AssertExpectations(t)
+
+	assert.Nil(err)
+	assert.Equal(binaryPath, providerPath)
+	_, err = os.Stat(binaryPath)
+	assert.True(os.IsNotExist(err), "foreign binary should have been removed")
+}
+
+func TestProviderInstallerFallsBackToAmd64OnAppleSilicon(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("only relevant on darwin/arm64")
+	}
+
+	assert := assert.New(t)
+	fakeTmpHome := t.TempDir()
+	expectedSubFolder := fmt.Sprintf("/.driftctl/plugins/%s_%s", runtime.GOOS, runtime.GOARCH)
+
+	config := ProviderConfig{
+		Key:     "aws",
+		Version: "3.19.0",
+	}
+	fallbackUrl, _ := config.GetFallbackDownloadUrl()
+
+	mockDownloader := mocks.ProviderDownloaderInterface{}
+	mockDownloader.On("Download", config.GetDownloadUrl(), path.Join(fakeTmpHome, expectedSubFolder)).Return(terraformError.ProviderNotFoundError{})
+	mockDownloader.On("Download", fallbackUrl, path.Join(fakeTmpHome, expectedSubFolder)).Return(nil)
+
+	installer := ProviderInstaller{
+		downloader: &mockDownloader,
+		config:     config,
+		homeDir:    fakeTmpHome,
+	}
+
+	_, err := installer.Install()
+	mockDownloader.AssertExpectations(t)
+	assert.Nil(err)
+}
