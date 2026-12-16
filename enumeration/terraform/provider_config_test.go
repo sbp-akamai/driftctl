@@ -48,9 +48,6 @@ func TestProviderConfig_GetBinaryName(t *testing.T) {
 
 func TestProviderConfig_GetDownloadUrl(t *testing.T) {
 	arch := runtime.GOARCH
-	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		arch = "amd64"
-	}
 	type fields struct {
 		Key     string
 		Version string
@@ -84,5 +81,20 @@ func TestProviderConfig_GetDownloadUrl(t *testing.T) {
 				t.Errorf("GetDownloadUrl() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestProviderConfig_GetFallbackDownloadUrl(t *testing.T) {
+	c := &ProviderConfig{Key: "aws", Version: "3.24.1"}
+	url, ok := c.GetFallbackDownloadUrl()
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		want := "https://releases.hashicorp.com/terraform-provider-aws/3.24.1/terraform-provider-aws_3.24.1_darwin_amd64.zip"
+		if !ok || url != want {
+			t.Errorf("GetFallbackDownloadUrl() = %v, %v, want %v, true", url, ok, want)
+		}
+		return
+	}
+	if ok {
+		t.Errorf("GetFallbackDownloadUrl() = %v, true, want no fallback on %s/%s", url, runtime.GOOS, runtime.GOARCH)
 	}
 }
